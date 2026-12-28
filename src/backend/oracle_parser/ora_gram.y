@@ -19467,11 +19467,20 @@ func_expr: func_application within_group_clause filter_clause null_treatment ove
 					FuncCall   *string_agg_n;
 					FuncCall   *check_n;
 
-					if ($6 == NIL)
+					/*
+					 * Without WITHIN GROUP, Oracle allows an empty OVER or
+					 * PARTITION BY only.  Do not introduce running-list or
+					 * named-window semantics through the generic over_clause.
+					 * Preserve the existing ordered LISTAGG path.
+					 */
+					if ($6 == NIL && $8 != NULL &&
+						($8->name != NULL || $8->refname != NULL ||
+						 $8->orderClause != NIL ||
+						 ($8->frameOptions & FRAMEOPTION_NONDEFAULT)))
 						ereport(ERROR,
 								(errcode(ERRCODE_SYNTAX_ERROR),
-								 errmsg("LISTAGG requires WITHIN GROUP (ORDER BY ...)"),
-								 parser_errposition(@1)));
+								 errmsg("LISTAGG without WITHIN GROUP supports only PARTITION BY in OVER"),
+								 parser_errposition($8->location)));
 
 					/* Supply an empty delimiter for the single-argument form. */
 					if (list_length($4) == 1)
@@ -19480,6 +19489,11 @@ func_expr: func_application within_group_clause filter_clause null_treatment ove
 					string_agg_n = makeFuncCall(SystemFuncName("string_agg"),
 												$4, COERCE_EXPLICIT_CALL, @1);
 					string_agg_n->agg_distinct = $3;
+					/*
+					 * Oracle permits omitting WITHIN GROUP together with its
+					 * ORDER BY.  Leave agg_order empty in that case, so the
+					 * aggregate does not promise any particular ordering.
+					 */
 					string_agg_n->agg_order = $6;
 					string_agg_n->agg_filter = $7;
 					string_agg_n->over = $8;

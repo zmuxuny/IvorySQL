@@ -1,7 +1,8 @@
 --
 -- ORA_LISTAGG
 -- Test Oracle-compatible LISTAGG aggregate function
--- Syntax: LISTAGG([DISTINCT] measure_expr [, 'delimiter']) WITHIN GROUP (ORDER BY sort_expr)
+-- Syntax: LISTAGG([DISTINCT] measure_expr [, 'delimiter'])
+--         [WITHIN GROUP (ORDER BY sort_expr)] [OVER ([PARTITION BY ...])]
 --
 
 -- Setup
@@ -100,6 +101,56 @@ FROM listagg_test WHERE deptno IN (10, 20) GROUP BY deptno ORDER BY deptno;
 
 SELECT LISTAGG(DISTINCT ename, ',') WITHIN GROUP (ORDER BY ename) IS NULL AS all_null
 FROM listagg_test WHERE deptno = 40;
+-- WITHIN GROUP may be omitted. Use equal measures where the order is
+-- unspecified, so the expected result is independent of scan order.
+WITH measurements(dept, label) AS
+    (VALUES (10, 'ok'::varchar2), (10, 'ok'::varchar2),
+            (10, NULL::varchar2), (20, 'done'::varchar2))
+SELECT dept, LISTAGG(label, ',') AS labels,
+       LISTAGG(label) AS no_delimiter,
+       LISTAGG(DISTINCT label, ',') AS distinct_labels
+FROM measurements GROUP BY dept ORDER BY dept;
+
+-- Different input values must all be retained, without asserting their order.
+SELECT LISTAGG(label, ',') IN ('a,a,b', 'a,b,a', 'b,a,a') AS all_values,
+       LISTAGG(DISTINCT label, ',') IN ('a,b', 'b,a') AS distinct_values
+FROM (VALUES ('a'::varchar2), ('b'::varchar2), ('a'::varchar2)) AS t(label);
+
+SELECT LISTAGG(label, ',') IS NULL AS all_null
+FROM (VALUES (NULL::varchar2), (NULL::varchar2)) AS t(label);
+
+SELECT LISTAGG(label, ',') IS NULL AS no_rows
+FROM (VALUES ('not included'::varchar2)) AS t(label) WHERE false;
+
+SELECT LISTAGG(label, ',') FILTER (WHERE keep) AS labels
+FROM (VALUES ('ok'::varchar2, true), ('drop'::varchar2, false)) AS t(label, keep);
+
+-- An unordered analytic LISTAGG covers the entire partition.
+SELECT id, LISTAGG(label, ',') OVER (PARTITION BY dept) AS labels
+FROM (VALUES (1, 10, 'ok'::varchar2), (2, 10, 'ok'::varchar2),
+             (3, 20, 'done'::varchar2)) AS t(id, dept, label)
+ORDER BY id;
+
+-- OVER () uses all rows when no partition is specified.
+SELECT id, LISTAGG(label, ',') OVER () AS labels
+FROM (VALUES (1, 'ok'::varchar2), (2, 'ok'::varchar2)) AS t(id, label)
+ORDER BY id;
+
+-- Do not introduce PostgreSQL window ordering, frames or references by
+-- omitting WITHIN GROUP in Oracle LISTAGG.
+SELECT LISTAGG(ename, ',') OVER (ORDER BY ename) FROM listagg_test;
+SELECT LISTAGG(ename, ',') OVER (ROWS BETWEEN CURRENT ROW AND CURRENT ROW)
+FROM listagg_test;
+SELECT LISTAGG(ename, ',') OVER w FROM listagg_test WINDOW w AS (ORDER BY ename);
+SELECT LISTAGG(ename, ',') OVER (w) FROM listagg_test WINDOW w AS (ORDER BY ename);
+
+-- Omission must not weaken the existing result-length check.
+SELECT length(LISTAGG(label)) AS exact_limit
+FROM (VALUES (repeat('x', 2000)), (repeat('x', 2000))) AS t(label);
+
+SELECT length(LISTAGG(label, ',')) AS over_limit
+FROM (VALUES (repeat('x', 2000)), (repeat('x', 2000))) AS t(label);
+
 \pset format aligned
 
 -- Cleanup
